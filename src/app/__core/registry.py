@@ -91,7 +91,6 @@ class WorkerFactories:
         return worker_t.create(worker, *args, **kwargs) # a new instance
    
 gui : Registry[object] = Registry()
-services : Registry[object] = Registry()
 workers : WorkerFactories = WorkerFactories
 
 # ------------------------------------------------------------- #

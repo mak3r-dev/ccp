@@ -193,7 +193,12 @@ class FunctionalGUI():
 
     def resolve_error(self, key : str, err_message : str) -> None:
         if not hasattr(self, "error"): # No custom error handler
-            print(f"BackEndError {err_message!r} occured")
+            print(
+                f"------------------------------------------\n"
+                f"An Error occured whilst handling a request\n"
+                f"------------------------------------------\n"
+                f"INFO : {err_message}\n"
+            )
             return
 
         bind : Binding = self.definitions["errors"][key]
@@ -311,7 +316,6 @@ class BackEndRequestWorker(RequestWorker):
 
     # override
     def handle_request(self):
-        return self.body
         # blocking action
-        response = requests.post(url= self.funcGUI.endpoint, json=self.body) 
+        response = requests.post(url= f"{self.funcGUI.endpoint}?self=abc", json=self.body) 
         return json.loads(response.text) # return data

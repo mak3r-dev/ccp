@@ -4,7 +4,8 @@ Test Custom Widgets
 
 Test custom widget definitions
 """
-from ....src.app.frontend import FrontEndGUI, BackEndGUI, ETPARAM, QWidget, StateDef, GuiDef, Cookies
+
+from ...app.frontend import FrontEndGUI, BackEndGUI, ETPARAM, QWidget, StateDef, GuiDef, Cookies
 
 # ------------------------------------------------------------- #
 # 1. Core Definitions
@@ -20,7 +21,7 @@ class TestPage(FrontEndGUI):
 
 class MainButton(BackEndGUI):
     widget = QWidget
-    endpoint = "http://127.0.0.1:8000/user"
+    endpoint = "http://127.0.0.1:8000/user/test"
 
     def __init__(self):
         self.widget.show()
