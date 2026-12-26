@@ -57,7 +57,6 @@ class RequestWorker(QRunnable):
     def run(self): 
         self.compose_data()
         result : R = self.handle_request()
-        print(f"Result from server : {result}")
         self.signals.completed.emit(result)
 
 @workers.SharedWorkers.register
@@ -75,7 +74,7 @@ class ResponseWorker(QObject):
 
     @Slot(dict)
     def reciever(self, response : R) -> None:
-
+        
         # 1. Resolve Errors - For BackEnd
         # --------------------------------------------------- #
         if response.get("errors") : # handle error, they can ONLY be 1 error field
@@ -87,7 +86,7 @@ class ResponseWorker(QObject):
         # 2. Unpack cookies - For BackEnd
         # --------------------------------------------------- #
         if cookies := response.get("cookies"):
-            Cookies.unpack_(cookies)
+            Cookies.unpack(cookies)
     
         # 3. Resolve Targets
         # --------------------------------------------------- #     
@@ -284,7 +283,7 @@ class BackEndRequestWorker(RequestWorker):
 
         # 1. Update body
         # --------------------------------------------------- #
-        self.body["cookies"] = Cookies.pack_()
+        self.body["cookies"] = Cookies.pack()
         
         # 2. Populate entries and targets
         # --------------------------------------------------- #
@@ -312,7 +311,7 @@ class BackEndRequestWorker(RequestWorker):
 
     # override
     def handle_request(self):
-
+        return self.body
         # blocking action
         response = requests.post(url= self.funcGUI.endpoint, json=self.body) 
         return json.loads(response.text) # return data

@@ -4,7 +4,7 @@ Test Custom Widgets
 
 Test custom widget definitions
 """
-from src.app.frontend import FrontEndGUI, BackEndGUI, ETPARAM, QWidget, StateDef, GuiDef, Cookies
+from ....src.app.frontend import FrontEndGUI, BackEndGUI, ETPARAM, QWidget, StateDef, GuiDef, Cookies
 
 # ------------------------------------------------------------- #
 # 1. Core Definitions

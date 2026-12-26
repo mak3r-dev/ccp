@@ -67,7 +67,7 @@ class Secret:
         try:
             keyring.delete_password(self.namespace, self.name)
         except PasswordDeleteError:
-           pass
+           print("password delete error")
 
 # ------------------------------------------------------------- #
 # 2. Config Definitions
@@ -101,22 +101,37 @@ class States:
 
     state_namespace : str = f"{app_namespace}/states"
 
-    # ---------------------------- #
+    # --------------------------------------- #
     E = Secret(state_namespace, "e")
 
 class Cookies:
 
     state_namespace : str = f"{app_namespace}/cookies"
 
-    # ---------------------------- #
+    # --------------------------------------- #
     ACC = Secret(state_namespace, "AccessToken")
     REF = Secret(state_namespace, "RefreshToken")
 
-    # ---------------------------- #
+    # --------------------------------------- #
     @classmethod
-    def pack_(cls) -> dict[str, str]:
-        return {}
+    def pack(cls) -> dict[str, str]:
+  
+        packed : dict[str, str] = {}
+        for key, obj in cls.__dict__.items():
+            if not isinstance(obj, Secret) : continue
+
+            # ---------------------------- #
+            packed[key] = obj.get()
+
+        return packed
 
     @classmethod
-    def unpack_(cls, cookies : dict[str, str]) -> None:
-        pass
+    def unpack(cls, cookies : dict[str, str]) -> None:
+        
+        for key, value in cookies.items():
+            if not (cls_obj := cls.__dict__.get(key)) and not (isinstance(cls_obj, Secret)): 
+                return
+
+            cls_obj.set(value=value)
+
+        
