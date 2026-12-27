@@ -2,8 +2,21 @@
 Front End App
 ------------
 
-The main entry point to the front end applicaion
-A core.frontend module that impplements ths application management interfaces, in conjuction with other core modules.
+The main entry point to the front end application
+A core app module that implements the application management interfaces, in conjuction with other core modules.
+
+Example
+-------
+
+```
+from frontend import FrontEndApp
+
+if __name__ == '__main__:
+    app = FrontEndApp()
+    # other config code here ------ #
+    # other config code here ------ #
+    app.run()
+```
 """
 
 import sys

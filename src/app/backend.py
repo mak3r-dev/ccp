@@ -4,7 +4,34 @@ Back End App
 
 The main entry point to the back end applicaion
 A core.backend module that implements ths application management interfaces, in conjuction with other core modules.
+
+Defines Service & Endpoint interfaces. A base application endpoint is defined using Service & endpoint
+
+Example
+-------
+
+```
+from backend import BackEndApp, Service, Endpoint
+
+class Unknown(Service):
+    @Endpoint("test")
+    async def test_endpoint(entry : PydanticModel, response : Response) -> Response:
+       pass
+       
+if __name__ == "__main__":
+    app = BackEndApp()
+    app.start()
+```
+
+Notes
+-----
+
+- Each endpoint is defines as a coroutine and / or a generator
+- Endpoints can be modified for customary evaluation
+- MUST define a pydantic validation model as well as a Response param
 """
+
+import inspect
 
 from .__core.registry import Registry
 from ..modules.core import RoleValidator, MCARole
@@ -59,9 +86,15 @@ class Endpoint:
         self.validator : type[BaseModel] = None
 
     def __call__(self, func : Callable) -> Self:
-        argcount = func.__code__.co_argcount
-        assert argcount == 2, f"Invalid Endpoint {func.__name__}"
 
+        # ------------------------------------------ #
+        sig : dict = inspect.signature(func)
+        assert len(sig) == 2, f"Invalid 'Endpoint' handler signature"
+
+        params : list = list(sig.values())
+        assert params[0] is BaseModel and params[1] is Response, f"Invalid Endpoint handler param definition"
+
+        # ------------------------------------------ #
         self.handler = func
         self.validator = get_type_hints(func)["body"]
         return self
@@ -90,6 +123,7 @@ class Endpoint:
 # 2. Core : BackEndApp Base
 # ------------------------------------------------------------- #
 class BackEndApp:
+    """Back End Orchestration, defines the backend server and Web Interface App.  """
 
     app : FastAPI = FastAPI()
     server : Server = Server(Config(app, reload=True))

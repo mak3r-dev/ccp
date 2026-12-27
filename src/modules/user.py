@@ -1,6 +1,6 @@
 """
-UserService
------------
+User Service
+------------
 
 A dedicated app module to handle base user related requests & More
 """
