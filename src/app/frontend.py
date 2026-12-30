@@ -19,48 +19,58 @@ if __name__ == '__main__:
 ```
 """
 
+# ------------------------------------------------------------- #
+# 1. Module Imports
+# ------------------------------------------------------------- #
 import sys
 
-from .__core.registry import workers, States, Cookies
-from .__core.functional import (
-    QApplication, QWidget, FrontEndGUI, BackEndGUI, Secret, TypeVar, StateDef, GuiDef, DataDef, Signal, QObject,
-    WorkerSignals, app_signal, Slot
-)
-
-from PySide6.QtWidgets import (
-    QVBoxLayout, QHBoxLayout, QFrame, QPushButton, QRadioButton, QCheckBox, QDial, QLabel, QLayout
+from ._core._frontend.registry import Factories
+from ._core._frontend.functional import (
+    QApplication, FrontEndGUI, BackEndGUI, Secret, TypeVar, StateDef, GuiDef, DataDef, Signal, QObject,
+    WorkerSignals, Slot, app_signal, Cookies, CommonFunctionality
 )
 
 from PySide6.QtCore import QThreadPool
+from PySide6.QtWidgets import QMainWindow 
+
 # ------------------------------------------------------------- #
-# 1. Core : Type definition
+# 1. Core : FrontEndApp Base
 # ------------------------------------------------------------- #
 ETPARAM = TypeVar("ETPARAM", bound = FrontEndGUI | BackEndGUI | Secret)
 
-# ------------------------------------------------------------- #
-# 2. Core : FrontEndApp Base
-# ------------------------------------------------------------- #
+class MainWindow(QMainWindow):
+    """ Defines the main window for the application"""
+    
+    def __init__(self, ui_main_window : object):
+        super().__init__()
+
+        self.ui = ui_main_window()
+        self.ui.setupUi(self)
+
 class FrontEndApp:
     """ Front end app definition, front end orchestration happens here"""
-    __slots__ = ("queue")
+    __slots__ = ("main_window")
 
     # --------------------------------------------------------- #
     pyqt_app : QApplication = QApplication(sys.argv)
     thread_pool : QThreadPool = QThreadPool()
     # --------------------------------------------------------- #
     
-    def __init__(self):
+    def __init__(self, baseUI : MainWindow):
+        assert baseUI, "Must define a baseUI"
+
+        self.main_window : MainWindow = baseUI
         app_signal.receive.connect(self.handle_request)
 
     @Slot(object)
-    def handle_request(self, request_gui : FrontEndGUI | BackEndGUI) -> None:       
-
+    def handle_request(self, request_gui : FrontEndGUI | BackEndGUI) -> None:  
         sig = WorkerSignals()
         
-        request_worker = workers.get_new_(request_gui.request_worker_info, request_gui, sig)
-        response_worker = workers.get_new_(request_gui.response_worker_info, request_gui, sig)
-
-        self.thread_pool.globalInstance().start(request_worker)
+        request_worker = Factories.get_new_(request_gui.request_worker_info, request_gui, sig)
+        response_worker = Factories.get_new_(request_gui.response_worker_info, request_gui, sig)
+        
+        self.thread_pool.start(request_worker)
 
     def run(self) -> None:
+        self.main_window.show()
         sys.exit(self.pyqt_app.exec())

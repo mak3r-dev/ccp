@@ -1,36 +1,31 @@
 """
-Functional
-----------
+Front End Functionality
+-----------------------
 
 Implements necessary interfaces for request handling
 A module primarily for the frontend dependency
 """
+
+# ------------------------------------------------------------- #
+# 1. Module Import
+# ------------------------------------------------------------- #
 import requests, json
 
-from .registry import gui, workers, Secret, Cookies
 from typing import TypeVar, ClassVar, Callable
-from enum import Enum
 from dataclasses import dataclass
+from enum import Enum
 
-from PySide6.QtWidgets import QWidget, QApplication
+from .registry import gui, Factories, Secret, Cookies
+from PySide6.QtWidgets import QApplication, QWidget
 from PySide6.QtCore import QRunnable, Slot, Signal, QObject
 
 # ------------------------------------------------------------- #
-# 1. Core : Signal Def
-# ------------------------------------------------------------- #
-class AppSignals(QObject):
-    receive : Signal[object] = Signal(object)
-
-class WorkerSignals(QObject):
-
-    completed : Signal[dict[str,str]] = Signal(dict)
-    failed : Signal[dict[str,str]] = Signal(dict) # Python failure, not related to the backend
-
-app_signal = AppSignals()
-# ------------------------------------------------------------- #
-# 2. Core : Request Worker Base
+# 1. Core : Workers Base
 # ------------------------------------------------------------- #
 R = TypeVar("R", bound=dict[str,dict])
+
+class WorkerSignals(QObject): 
+    completed : Signal[dict[str,str]] = Signal(dict)
 
 class WorkerType(Enum):
     Shared = "SharedWorkers"
@@ -38,7 +33,6 @@ class WorkerType(Enum):
     BackEnd = "BackEndWorkers"
 
 class RequestWorker(QRunnable):
-    __slots__ = ("funcGUI", "signals", "body")
 
     def __init__(self, funcGUI : FunctionalGUI, signals : WorkerSignals):
         super().__init__()
@@ -59,9 +53,8 @@ class RequestWorker(QRunnable):
         result : R = self.handle_request()
         self.signals.completed.emit(result)
 
-@workers.SharedWorkers.register
+@Factories.SharedWorkers.register
 class ResponseWorker(QObject):
-    __slots__ = ("funcGUI", "signals")
 
     def __init__(self, funcGUI : FunctionalGUI, signals : WorkerSignals) -> None:
         super().__init__(QApplication.instance())
@@ -97,10 +90,77 @@ class ResponseWorker(QObject):
         for key in targets.keys():
             self.funcGUI.resolve_target(key=key, value=response["targets"][key])
 
+# ------------------------------------------------------------- #
+# 2. Core : Workers Definition
+# ------------------------------------------------------------- #
+@Factories.FrontEndWorkers.register
+class FrontEndRequestWorker(RequestWorker):
+
+    # override
+    def compose_data(self) -> None:
+        gui_entries = self.funcGUI.definitions["entries"]
+        if not gui_entries : return
+        
+        for key in gui_entries.keys():
+            value : tuple[str, str] = self.funcGUI.resolve_entry(key) # In the format (target_name, target_value)
+            
+            assert isinstance(value, tuple), f"Wrong entry format for a FrontEnd Worker"
+            self.body['entries'][key] = value 
+            
+            # stores for 'target_name', its 'target_value' as entries lack server intermediariary
+            self.body['targets'][value[0]] = value[1] 
+
+    # override
+    def handle_request(self) -> R: return self.body
+
+@Factories.BackEndWorkers.register
+class BackEndRequestWorker(RequestWorker):
+    
+    # override
+    def compose_data(self): 
+        assert self.funcGUI.endpoint, f"Wrong BackEnd FunctionalGUI definition"
+
+        # 1. Update body
+        # --------------------------------------------------- #
+        self.body["cookies"] = Cookies.pack()
+        
+        # 2. Populate entries and targets
+        # --------------------------------------------------- #
+        entries : list[str] = list(self.funcGUI.definitions["entries"].keys())
+        targets : list[str] = list(self.funcGUI.definitions["targets"].keys())
+       
+        assert targets, "Back End GUI must define targets"
+        
+        entries_len, targets_len = len(entries), len(targets)
+        max_len : int = max(entries_len, targets_len) 
+        for i in range(max_len):
+
+            # entries
+            if i < entries_len:
+                key : str = entries[i]
+                value : str = self.funcGUI.resolve_entry(key)
                 
+                assert isinstance(value, str), f"Wrong entry format for a BackEnd Worker"
+                self.body["entries"][key] = value
+
+            # targets
+            if i < targets_len:
+                key : str = targets[i]
+                self.body["targets"][key] = None
+
+    # override
+    def handle_request(self):
+        # blocking action
+        response = requests.post(url= f"{self.funcGUI.endpoint}?self=abc", json=self.body) 
+        return json.loads(response.text) # return data
+    
 # ------------------------------------------------------------- #
 # 3. Core : Functional GUI Base
 # ------------------------------------------------------------- #
+class AppSignals(QObject): 
+    receive : Signal[object] = Signal(object)
+
+app_signal = AppSignals()
 
 @dataclass(slots=True)
 class Binding:
@@ -111,69 +171,69 @@ class Binding:
 class Definition:
     
     def entry(self, handler : function = None) -> Binding:
-        argcount : int = handler.__code__.co_argcount - 1 # - 1, for default 'self'
-        assert argcount == 1, f"Entry Handler {handler.__name__!r} takes {argcount} args, need 1"
+        argcount : int = handler.__code__.co_argcount
+        assert argcount == 2, f"Entry Handler {handler.__name__!r} takes {argcount} args, need 2"
 
         return Binding("entries", self, handler)
 
     def target(self, handler : function = None) -> Binding:
-        argcount : int = handler.__code__.co_argcount - 1
-        assert argcount == 2, f"Target Handler {handler.__name__!r} takes {argcount} args, need 2"
+        argcount : int = handler.__code__.co_argcount
+        assert argcount == 3, f"Target Handler {handler.__name__!r} takes {argcount} args, need 3"
 
         return Binding("targets", self, handler)
 
     def error(self, handler : function = None) -> Binding:
-        argcount : int = handler.__code__.co_argcount - 1
-        assert argcount == 2, f"Error Handler {handler.__name__!r} takes {argcount} args, need 2"
+        argcount : int = handler.__code__.co_argcount 
+        assert argcount == 3, f"Error Handler {handler.__name__!r} takes {argcount} args, need 3"
 
         return Binding("errors", self, handler)
     
-    # --------------------------------------------------------- #
     @classmethod
     def get_def(cls) -> dict[str, dict]:
         return {"entries" : {}, "targets" : {}, "errors" : {}}
-    
-class FunctionalGUI():
-    __slots__ = ("widget", "request_worker_info", "response_worker_info")
 
-    widget: ClassVar[type[QWidget]]
+class CommonFunctionality: pass
+class FunctionalGUI:
 
-    def __new__(cls):
+    def __new__(cls, *args, **kwargs):
         instance = super().__new__(cls)
-        instance.widget = cls.widget() # init pyqt widget
-
-        gui.add(cls.__name__.lower(), instance) # register
+        gui.add(cls.__name__.lower(), instance)
         return instance
 
     def __init_subclass__(cls, definition : bool = False, linked : str = None, *args, **kwargs):
         super().__init_subclass__(*args, **kwargs)
-        if definition :  # checks for FrontEnd & BackEnd defs
+        if definition : 
             assert hasattr(cls, "request_worker_info") and hasattr(cls, "response_worker_info"), f"Invalid FunctionalGUI definition"
             return
-
-        # --------------------------------------------------------- #
-        cls.linked = linked
+        
         cls.definitions : dict = Definition.get_def()
+        cls.linked = linked
 
-        for name, item in cls.__dict__.items():
+        merged = cls.__dict__
+        for kclass in cls.__mro__:
+            if not issubclass(kclass, CommonFunctionality): continue
 
-            if isinstance(item, Binding): # store binding definition
+            for name, obj in kclass.__dict__.items():
+                if isinstance(obj, Binding):
+                    box = cls.definitions[obj.kind]
+                    box[name] = obj
+
+        for name, item in merged.items():
+            if isinstance(item, Binding):
                 box = cls.definitions[item.kind]
                 box[name] = item
 
-        if not cls.widget:
-            raise TypeError(f"{cls.__name__!r} is missing widget")
-
+    @Slot(object)
     def send(self): 
         if self.linked:
             linked : FunctionalGUI = gui.get(self.linked)
             app_signal.receive.emit(linked)
             return
         
-        # functional gui linked
         app_signal.receive.emit(self)
 
-    # Definition resolvers
+    # --------------------------------------------------------- #
+    # Resolvers
     # --------------------------------------------------------- #    
     def resolve_entry(self, key : str) -> str | tuple[str, str]:    
         bind : Binding = self.definitions["entries"][key]
@@ -208,7 +268,31 @@ class FunctionalGUI():
             bind.handler(self, obj, err_message) # dynamic error handling
 
     
-# --------------------------------------------------------- #
+# ------------------------------------------------------------- #
+# 4. Core : Functional GUI Definitions
+# ------------------------------------------------------------- #
+class FrontEndGUI(FunctionalGUI, definition=True):
+    request_worker_info : ClassVar[tuple] = WorkerType.FrontEnd, "FrontEndRequestWorker"
+    response_worker_info : ClassVar[tuple] = WorkerType.Shared, "ResponseWorker"
+
+    def __init_subclass__(cls, *args, **kwargs):
+        if hasattr(cls, "endpoint"):
+            raise TypeError(f"Invalid Definition for {cls.__name__!r}")
+        
+        super().__init_subclass__(*args, **kwargs) # run shared definition check
+
+class BackEndGUI(FunctionalGUI, definition=True):    
+    endpoint: ClassVar[str]
+    request_worker_info : ClassVar[tuple] = WorkerType.BackEnd, "BackEndRequestWorker"
+    response_worker_info : ClassVar[tuple] = WorkerType.Shared, "ResponseWorker"
+
+    def __init_subclass__(cls, *args, **kwargs):
+        if not hasattr(cls, "endpoint"):
+            raise TypeError(f"{cls.__name__!r} is missing endpoint")
+
+        super().__init_subclass__(*args, **kwargs) # run shared definition check
+
+# ------------------------------------------------------------- #
 @dataclass(slots=True)
 class StateDef(Definition):
     state: Secret
@@ -229,93 +313,4 @@ class DataDef(Definition):
 
     def resolve(self) -> int | float | str: 
         return self.data
-
-# ------------------------------------------------------------- #
-# 4. Core : Functional GUI Definitions
-# ------------------------------------------------------------- #
-
-class FrontEndGUI(FunctionalGUI, definition=True):
-    request_worker_info : ClassVar[tuple] = WorkerType.FrontEnd, "FrontEndRequestWorker"
-    response_worker_info : ClassVar[tuple] = WorkerType.Shared, "ResponseWorker"
-
-    def __init_subclass__(cls, *args, **kwargs):
-        if hasattr(cls, "endpoint"):
-            raise TypeError(f"Invalid Definition for {cls.__name__!r}")
-        
-        super().__init_subclass__(*args, **kwargs) # run shared definition check
-
-class BackEndGUI(FunctionalGUI, definition=True):
-    endpoint: ClassVar[str]
-    request_worker_info : ClassVar[tuple] = WorkerType.BackEnd, "BackEndRequestWorker"
-    response_worker_info : ClassVar[tuple] = WorkerType.Shared, "ResponseWorker"
-
-    def __init_subclass__(cls, *args, **kwargs):
-        if not hasattr(cls, "endpoint"):
-            raise TypeError(f"{cls.__name__!r} is missing endpoint")
-        
-        super().__init_subclass__(*args, **kwargs) # run shared definition check
-
-# ------------------------------------------------------------- #
-# 5. Core : Request & Response worker Definition
-# ------------------------------------------------------------- #
-
-@workers.FrontEndWorkers.register
-class FrontEndRequestWorker(RequestWorker):
-
-    # override
-    def compose_data(self) -> None:
-        gui_entries = self.funcGUI.definitions["entries"]
-        if not gui_entries : return
-        
-        for key in gui_entries.keys():
-            value : tuple[str, str] = self.funcGUI.resolve_entry(key) # In the format (target_name, target_value)
-            
-            assert isinstance(value, tuple), f"Wrong entry format for a FrontEnd Worker"
-            self.body['entries'][key] = value 
-            
-            # stores for 'target_name', its 'target_value' as entries lack server intermediariary
-            self.body['targets'][value[0]] = value[1] 
-
-    # override
-    def handle_request(self) -> R: return self.body
-
-@workers.BackEndWorkers.register
-class BackEndRequestWorker(RequestWorker):
-    
-    # override
-    def compose_data(self): 
-        assert self.funcGUI.endpoint, f"Wrong BackEnd FunctionalGUI definition"
-
-        # 1. Update body
-        # --------------------------------------------------- #
-        self.body["cookies"] = Cookies.pack()
-        
-        # 2. Populate entries and targets
-        # --------------------------------------------------- #
-        entries : list[str] = list(self.funcGUI.definitions["entries"].keys())
-        targets : list[str] = list(self.funcGUI.definitions["targets"].keys())
-        
-        assert targets, "BackEnd FunctionalGUI must define targets"
-        
-        entries_len, targets_len = len(entries), len(targets)
-        max_len : int = max(entries_len, targets_len) 
-        for i in range(max_len):
-
-            # entries
-            if i < entries_len:
-                key : str = entries[i]
-                value : str = self.funcGUI.resolve_entry(key)
-
-                assert isinstance(value, str), f"Wrong entry format for a BackEnd Worker"
-                self.body["entries"][key] = value
-
-            # targets
-            if i < targets_len:
-                key : str = targets[i]
-                self.body["targets"][key] = None
-
-    # override
-    def handle_request(self):
-        # blocking action
-        response = requests.post(url= f"{self.funcGUI.endpoint}?self=abc", json=self.body) 
-        return json.loads(response.text) # return data
+# ------------------------------------------------------------- #    

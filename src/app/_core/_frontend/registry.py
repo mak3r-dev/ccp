@@ -6,18 +6,26 @@ Named lookup for instances and factories, with keyring-backed secrets.
 A core.frontend dependency
 """
 
-from collections.abc import Callable
-from typing import TypeVar, Any
-from dataclasses import dataclass
+# ------------------------------------------------------------- #
+# 1. Module Import
+# ------------------------------------------------------------- #
 
 import keyring
+
+from collections.abc import Callable
+from typing import TypeVar, Any, ClassVar
+from dataclasses import dataclass
 from keyring.errors import PasswordDeleteError
 
-app_namespace = "ccp_app" # dedicated namespace
-T = TypeVar("T") # Generic[T]
+# ------------------------------------------------------------- #
+# 2. Module Configuration
+# ------------------------------------------------------------- #
+
+app_namespace = "ccp_app"
+T = TypeVar("T")
 
 # ------------------------------------------------------------- #
-# 1. Core
+# 1. Core : Registry Base
 # ------------------------------------------------------------- #
 class Registry[T]:
     """ Base Registry Definition, Lookups are store here """
@@ -50,6 +58,32 @@ class Factory(Registry[Callable[..., T]]):
     def create(self, key : str, *args : Any, **kwargs : Any) -> T:
         return self.get(key)(*args, **kwargs)     
 
+class Factories:
+        
+    SharedWorkers : Factory = Factory()
+    FrontEndWorkers : Factory =  Factory()
+    BackEndWorkers : Factory =  Factory()   
+
+    @classmethod
+    def get_new_(cls, worker_info : tuple[str, str],  *args, **kwargs) -> T:
+        worker_type, worker = worker_info
+        assert worker, "No worker defined"
+
+        worker_t : Factory = getattr(cls, worker_type.value)
+        assert hasattr(cls, worker_type.value) and worker.lower() in worker_t._items, f"No {worker!r} registered with {worker_type.value!r}"
+
+        return worker_t.create(worker, *args, **kwargs) # a new instance
+
+# ------------------------------------------------------------- #
+# 2. Core : Registry Definitions
+# ------------------------------------------------------------- #
+
+gui : Registry[object] = Registry()
+
+# ------------------------------------------------------------- #
+# 3. Core : Data Base
+# ------------------------------------------------------------- #
+
 @dataclass(frozen=True)
 class Secret:
     """ Keyring-backed string storage. Creating this object writes nothing. """
@@ -69,68 +103,42 @@ class Secret:
         except PasswordDeleteError:
            print("password delete error")
 
-# ------------------------------------------------------------- #
-# 2. Config Definitions
-# ------------------------------------------------------------- #
+class Data:
+    __namespace__ : ClassVar[str]
 
-class WorkerFactories:
-        
-    SharedWorkers : Factory = Factory()
-    FrontEndWorkers : Factory =  Factory()
-    BackEndWorkers : Factory =  Factory()   
+    def __init_subclass__(cls, *args, **kwargs):
+        assert cls.__namespace__, f"No namespace for {cls.__name__}"
 
-    # ---------------------------- #
-    @classmethod
-    def get_new_(cls, worker_info : tuple[str, str],  *args, **kwargs) -> T:
-        worker_type, worker = worker_info
-        assert worker, "No worker defined"
-
-        worker_t : Factory = getattr(cls, worker_type.value)
-        assert hasattr(cls, worker_type.value) and worker.lower() in worker_t._items, f"No {worker!r} registered with {worker_type.value!r}"
-
-        return worker_t.create(worker, *args, **kwargs) # a new instance
-   
-gui : Registry[object] = Registry()
-workers : WorkerFactories = WorkerFactories
-
-# ------------------------------------------------------------- #
-# 3. Definitions
-# ------------------------------------------------------------- #
-class States:
-
-    state_namespace : str = f"{app_namespace}/states"
-
-    # --------------------------------------- #
-    E = Secret(state_namespace, "e")
-
-class Cookies:
-
-    state_namespace : str = f"{app_namespace}/cookies"
-
-    # --------------------------------------- #
-    ACC = Secret(state_namespace, "AccessToken")
-    REF = Secret(state_namespace, "RefreshToken")
-
-    # --------------------------------------- #
     @classmethod
     def pack(cls) -> dict[str, str]:
   
         packed : dict[str, str] = {}
         for key, obj in cls.__dict__.items():
             if not isinstance(obj, Secret) : continue
-
-            # ---------------------------- #
-            packed[key] = obj.get()
+            packed[obj.name] = obj.get()
 
         return packed
 
     @classmethod
-    def unpack(cls, cookies : dict[str, str]) -> None:
+    def unpack(cls, values : dict[str, str]) -> None:
         
-        for key, value in cookies.items():
-            if not (cls_obj := cls.__dict__.get(key)) and not (isinstance(cls_obj, Secret)): 
-                return
+        for key, obj in cls.__dict__.items():
+            if not isinstance(obj, Secret) : continue
 
-            cls_obj.set(value=value)
+            key : str = obj.name
+            obj.set(value=values[key])  
+  
 
-        
+# ------------------------------------------------------------- #
+# 4. Data Definitions
+# ------------------------------------------------------------- #
+class States(Data):
+    __namespace__ : str = f"{app_namespace}/states"
+
+    E = Secret(__namespace__, "e")
+
+class Cookies(Data):
+    __namespace__ : str = f"{app_namespace}/cookies"
+
+    ACC = Secret(__namespace__, "access_token")
+    REF = Secret(__namespace__, "refresh_token")
