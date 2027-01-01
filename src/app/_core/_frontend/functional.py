@@ -9,38 +9,40 @@ A module primarily for the frontend dependency
 # ------------------------------------------------------------- #
 # 1. Module Import
 # ------------------------------------------------------------- #
-import requests, json
+import requests
 
-from typing import TypeVar, ClassVar, Callable
+from typing import TypeVar, ClassVar, Callable, Self
 from dataclasses import dataclass
-from enum import Enum
 
-from .registry import gui, Factories, Secret, Cookies
-from PySide6.QtWidgets import QApplication, QWidget
+from .registry import gui, workers, Secret, Cookies
+from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QRunnable, Slot, Signal, QObject
 
 # ------------------------------------------------------------- #
-# 1. Core : Workers Base
+# 1. Core : Definitions
 # ------------------------------------------------------------- #
 R = TypeVar("R", bound=dict[str,dict])
 
 class WorkerSignals(QObject): 
     completed : Signal[dict[str,str]] = Signal(dict)
 
-class WorkerType(Enum):
-    Shared = "SharedWorkers"
-    FrontEnd = "FrontEndWorkers"
-    BackEnd = "BackEndWorkers"
+class AppSignals(QObject): 
+    receive : Signal[object] = Signal(object)
+app_signal = AppSignals()
 
-class RequestWorker(QRunnable):
+# ------------------------------------------------------------- #
+# 2. Core : Workers Base
+# ------------------------------------------------------------- #
+class BaseRequestWorker(QRunnable):
 
-    def __init__(self, funcGUI : FunctionalGUI, signals : WorkerSignals):
+    def __init__(self, funcGui : FunctionalGUI, signals : WorkerSignals):
         super().__init__()
 
-        self.funcGUI : FunctionalGUI = funcGUI      
+        self.funcGui : FunctionalGUI = funcGui      
         self.signals : WorkerSignals[dict[str,str]] = signals
-        self.body : R = Definition.get_def()
-    
+        self.body : R = Binding.get_bind_types()
+        self.compose_data()
+
     def compose_data(self) -> None: 
         raise NotImplementedError(f"{self.compose_data.__name__} has not been implemented")
 
@@ -49,17 +51,19 @@ class RequestWorker(QRunnable):
 
     @Slot()
     def run(self): 
-        self.compose_data()
-        result : R = self.handle_request()
+        try:       
+            result : R = self.handle_request()
+        except Exception as error:
+            result : R = {"errors" : {"request" : str(error)}}
+
         self.signals.completed.emit(result)
 
-@Factories.SharedWorkers.register
-class ResponseWorker(QObject):
+class BaseResponseWorker(QObject):
 
-    def __init__(self, funcGUI : FunctionalGUI, signals : WorkerSignals) -> None:
+    def __init__(self, funcGui : FunctionalGUI, signals : WorkerSignals) -> None:
         super().__init__(QApplication.instance())
 
-        self.funcGUI : FunctionalGUI = funcGUI
+        self.funcGui : FunctionalGUI = funcGui
         self.signals : WorkerSignals[dict[str,str]] = signals
 
         # ------------------------------------------------------------- #
@@ -67,132 +71,230 @@ class ResponseWorker(QObject):
 
     @Slot(dict)
     def reciever(self, response : R) -> None:
-        
-        # 1. Resolve Errors - For BackEnd
-        # --------------------------------------------------- #
-        if response.get("errors") : # handle error, they can ONLY be 1 error field
-            error : str = list(response["errors"].values())[0]
-            self.funcGUI.resolve_error(key="error", err_message=error)
+        try:
+            self.resolve(response)
+        finally:
+            self.deleteLater() # one worker per request
 
-            return # stop response handling
+    def resolve(self, response : R) -> None:
 
-        # 2. Unpack cookies - For BackEnd
+        # 1. Resolve Errors
         # --------------------------------------------------- #
-        if cookies := response.get("cookies"):
-            Cookies.unpack(cookies)
-    
-        # 3. Resolve Targets
-        # --------------------------------------------------- #     
-        if not (targets := self.funcGUI.definitions["targets"]): 
+        if errors := response.get("errors"): # there can ONLY be 1 error field
+            message : str = next(iter(errors.values()))
+            handlers = self.funcGui.bind_types["errors"].values()
+
+            if not handlers: Error.report(message)
+            for bind in handlers:
+                bind.resolve(message, self.funcGui)
             return
-
-        # in the format (target, target_returned_value)
-        for key in targets.keys():
-            self.funcGUI.resolve_target(key=key, value=response["targets"][key])
+        
+        # 2. Indirect targets first : an auth failure reply also carries 'errors'
+        # --------------------------------------------------- #
+        if Hooks.dispatch(response["hooks"]):
+            return # a hook took over this response
+        
+        # 3. Resolve the GUI's own targets
+        # --------------------------------------------------- #
+        returned : dict = response.get("targets", {})
+        for key, bind in self.funcGui.bind_types["targets"].items():
+            if key not in returned:
+                print(f"Response has no value for target {key!r}")
+                continue
+            bind.resolve(returned[key], self.funcGui)
 
 # ------------------------------------------------------------- #
-# 2. Core : Workers Definition
+# 3. Core : Workers Definition
 # ------------------------------------------------------------- #
-@Factories.FrontEndWorkers.register
-class FrontEndRequestWorker(RequestWorker):
+@workers.register
+class FrontEndRequestWorker(BaseRequestWorker):
 
     # override
     def compose_data(self) -> None:
-        gui_entries = self.funcGUI.definitions["entries"]
+        """ stores for 'target_name', its 'target_value' as entries lack server intermediary """
+
+        gui_entries : dict[str, Binding] = self.funcGui.bind_types["entries"]
+
         if not gui_entries : return
-        
-        for key in gui_entries.keys():
-            value : tuple[str, str] = self.funcGUI.resolve_entry(key) # In the format (target_name, target_value)
-            
+        for key, bind in gui_entries.items():
+            value : tuple[str, str] = bind.resolve(self.funcGui) # In the format (target_name, target_value)
             assert isinstance(value, tuple), f"Wrong entry format for a FrontEnd Worker"
-            self.body['entries'][key] = value 
-            
-            # stores for 'target_name', its 'target_value' as entries lack server intermediariary
+
+            self.body['entries'][key] = value      
             self.body['targets'][value[0]] = value[1] 
 
     # override
     def handle_request(self) -> R: return self.body
 
-@Factories.BackEndWorkers.register
-class BackEndRequestWorker(RequestWorker):
+@workers.register
+class BackEndRequestWorker(BaseRequestWorker):
     
     # override
     def compose_data(self): 
-        assert self.funcGUI.endpoint, f"Wrong BackEnd FunctionalGUI definition"
+        assert self.funcGui.endpoint, f"Wrong BackEnd FunctionalGUI definition"
 
-        # 1. Update body
+        # 1. Indirect entries (cookies, ...)
         # --------------------------------------------------- #
-        self.body["cookies"] = Cookies.pack()
-        
-        # 2. Populate entries and targets
+        self.body["hooks"].update(Hooks.compose())
+
+        # 2. The GUI's own entries
         # --------------------------------------------------- #
-        entries : list[str] = list(self.funcGUI.definitions["entries"].keys())
-        targets : list[str] = list(self.funcGUI.definitions["targets"].keys())
-       
-        assert targets, "Back End GUI must define targets"
-        
-        entries_len, targets_len = len(entries), len(targets)
-        max_len : int = max(entries_len, targets_len) 
-        for i in range(max_len):
+        for key, bind in self.funcGui.bind_types["entries"].items():
+            self.body["entries"][key] = bind.resolve(self.funcGui)
 
-            # entries
-            if i < entries_len:
-                key : str = entries[i]
-                value : str = self.funcGUI.resolve_entry(key)
-                
-                assert isinstance(value, str), f"Wrong entry format for a BackEnd Worker"
-                self.body["entries"][key] = value
-
-            # targets
-            if i < targets_len:
-                key : str = targets[i]
-                self.body["targets"][key] = None
+        # 3. The GUI's own targets, for the server to fill in
+        # --------------------------------------------------- #
+        self.body["targets"] = dict.fromkeys(self.funcGui.bind_types["targets"])
 
     # override
     def handle_request(self):
-        # blocking action
-        response = requests.post(url= f"{self.funcGUI.endpoint}?self=abc", json=self.body) 
-        return json.loads(response.text) # return data
-    
-# ------------------------------------------------------------- #
-# 3. Core : Functional GUI Base
-# ------------------------------------------------------------- #
-class AppSignals(QObject): 
-    receive : Signal[object] = Signal(object)
+        reply = requests.post(url= f"{self.funcGui.endpoint}?self=abc", json=self.body, timeout=10)
 
-app_signal = AppSignals()
+        data : dict = reply.json()
+        if not reply.ok:
+            data.setdefault("errors", {"http" : f"Server returned {reply.status_code}"})
+
+        return data
+
+@workers.register
+class ResponseWorker(BaseResponseWorker):
+    pass
+
+# ------------------------------------------------------------- #
+# 4. Core : Bounds
+# ------------------------------------------------------------- #
+class Bounds: 
+    """ Anything that can hand a binding its object """
+    def resolve() -> object: ...
 
 @dataclass(slots=True)
+class BoundState(Bounds):
+    state: Secret
+    def resolve(self) -> Secret: return self.state
+
+@dataclass(slots=True)
+class BoundGUI(Bounds):
+    key: str
+    def resolve(self) -> FunctionalGUI: return gui.get(self.key)
+
+@dataclass(slots=True)
+class BoundData(Bounds):
+    bounded: object
+    def resolve(self) -> object: return self.bounded
+
+# ------------------------------------------------------------- #
+#5. Core : Bindings
+# ------------------------------------------------------------- #
+@dataclass(slots=True)
 class Binding:
-    kind : str
-    source: "Definition"
-    handler: Callable | None = None
+    """
+    Where an object comes from (source) and what to do with it (handler).
+    GUI bindings pass the owning GUI as 'self', Hook bindings have no owner.
+    A Binding is its own decorator.
+    """
 
-class Definition:
-    
-    def entry(self, handler : function = None) -> Binding:
-        argcount : int = handler.__code__.co_argcount
-        assert argcount == 2, f"Entry Handler {handler.__name__!r} takes {argcount} args, need 2"
+    source : Bounds
+    handler : Callable | None = None
+    name : str | None = None       
+    owned : bool = True 
 
-        return Binding("entries", self, handler)
+    kind : ClassVar[str]
+    params : ClassVar[int] 
 
-    def target(self, handler : function = None) -> Binding:
-        argcount : int = handler.__code__.co_argcount
-        assert argcount == 3, f"Target Handler {handler.__name__!r} takes {argcount} args, need 3"
-
-        return Binding("targets", self, handler)
-
-    def error(self, handler : function = None) -> Binding:
-        argcount : int = handler.__code__.co_argcount 
-        assert argcount == 3, f"Error Handler {handler.__name__!r} takes {argcount} args, need 3"
-
-        return Binding("errors", self, handler)
-    
     @classmethod
-    def get_def(cls) -> dict[str, dict]:
-        return {"entries" : {}, "targets" : {}, "errors" : {}}
+    def get_bind_types(cls) -> dict[str, dict]:
+        return {"entries" : {}, "targets" : {}, "errors" : {}, "hooks" : {}}
+    
+    def __call__(self, func : Callable) -> Self:
+        expected : int = self.params + self.owned
+        argcount : int = func.__code__.co_argcount
+        assert argcount == expected, f"{type(self).__name__} Handler {func.__name__!r} takes {argcount} args, need {expected}"
 
-class CommonFunctionality: pass
+        self.handler = func
+        return self
+
+@dataclass(slots=True)       
+class Entry(Binding):  
+    """ Bind Level - A Bind is defined once in its bind_type """
+    kind : str = "entries"
+    params = 1
+
+    def resolve(self, *owner):
+        obj = self.source.resolve()
+        return self.handler(*owner, obj) if self.handler else obj
+    
+@dataclass(slots=True)
+class Target(Binding): 
+    """ Bind Level - A Bind is defined once in its bind_type """
+    kind = "targets"
+    params = 2
+
+    final : bool = False            # hooks only : stop after this one
+    def resolve(self, value, *owner):
+        assert self.handler, "Targets must define a handler"
+        self.handler(*owner, self.source.resolve(), value)
+
+@dataclass(slots=True)
+class Error(Binding): 
+    """ Bind Level - A Bind is defined once in its bind_type """
+    kind : str = "errors"
+    params = 2
+    
+    def resolve(self, message : str, *owner):
+        if self.handler:
+            self.handler(*owner, self.source.resolve(), message)
+            return
+        self.report(message)
+
+    @staticmethod
+    def report(message : str):
+        print(
+            f"------------------------------------------\n"
+            f"An Error occured whilst handling a request\n"
+            f"------------------------------------------\n"
+            f"INFO : {message}\n"
+        )
+
+# ------------------------------------------------------------- #
+# 5. Core : Hooks
+# ------------------------------------------------------------- #   
+class Hooks: 
+
+    """ 
+    App wide bindings : applied to every BackEnd request and its response, uses the same key for entries & targets. An undefined entry with a defined target is not handled, and viceversa
+    """
+    _binds : ClassVar[dict] = Binding.get_bind_types()
+
+    @classmethod
+    def entry(cls, key : str, source : Bounds) -> Entry:
+        assert key not in cls._binds and key not in cls._binds["entries"], f"{key!r} is reserved or taken"
+
+        bind = cls._binds["entries"][key] = Entry(source, owned=False)
+        return bind
+
+    @classmethod
+    def target(cls, key : str, source : Bounds, final : bool = False) -> Target:
+        assert key not in cls._binds and key not in cls._binds["targets"], f"{key!r} is reserved or taken"
+
+        bind = cls._binds["targets"][key] = Target(source, owned=False, final=final)
+        return bind
+
+    @classmethod
+    def compose(cls) -> dict:
+        return {key : bind.resolve() for key, bind in cls._binds["entries"].items()}
+
+    @classmethod
+    def dispatch(cls, response : dict) -> bool:
+        taken_over : bool = False
+        for key, bind in cls._binds["targets"].items():
+            if response.get(key):
+                bind.resolve(response[key])
+                taken_over = taken_over or bind.final
+        return taken_over
+
+# ------------------------------------------------------------- #
+# 6. Core : FunctionalGUI
+# ------------------------------------------------------------- #
 class FunctionalGUI:
 
     def __new__(cls, *args, **kwargs):
@@ -201,27 +303,20 @@ class FunctionalGUI:
         return instance
 
     def __init_subclass__(cls, definition : bool = False, linked : str = None, *args, **kwargs):
-        super().__init_subclass__(*args, **kwargs)
         if definition : 
-            assert hasattr(cls, "request_worker_info") and hasattr(cls, "response_worker_info"), f"Invalid FunctionalGUI definition"
+            assert hasattr(cls, "req_worker") and hasattr(cls, "res_worker"), f"Invalid FunctionalGUI definition"
             return
         
-        cls.definitions : dict = Definition.get_def()
+        cls.bind_types : dict = Binding.get_bind_types()
         cls.linked = linked
 
-        merged = cls.__dict__
-        for kclass in cls.__mro__:
-            if not issubclass(kclass, CommonFunctionality): continue
+        members : dict = {}
+        for klass in reversed(cls.__mro__):
+            members.update(vars(klass))
 
-            for name, obj in kclass.__dict__.items():
-                if isinstance(obj, Binding):
-                    box = cls.definitions[obj.kind]
-                    box[name] = obj
-
-        for name, item in merged.items():
+        for name, item in members.items():
             if isinstance(item, Binding):
-                box = cls.definitions[item.kind]
-                box[name] = item
+                cls.bind_types[item.kind][item.name or name] = item
 
     @Slot(object)
     def send(self): 
@@ -232,85 +327,19 @@ class FunctionalGUI:
         
         app_signal.receive.emit(self)
 
-    # --------------------------------------------------------- #
-    # Resolvers
-    # --------------------------------------------------------- #    
-    def resolve_entry(self, key : str) -> str | tuple[str, str]:    
-        bind : Binding = self.definitions["entries"][key]
-        obj = bind.source.resolve()
-        
-        if bind.handler: 
-            return bind.handler(self, obj) # return dynamic handler data
-
-        return obj # return static data
-
-    def resolve_target(self, key : str, value : str = None) -> None:
-        bind : Binding = self.definitions["targets"][key]
-        obj = bind.source.resolve()
-
-        assert bind.handler, f"No target handler for {key!r}" # All target needs a handler
-        bind.handler(self, obj, value) # handle target / state
-
-    def resolve_error(self, key : str, err_message : str) -> None:
-        if not hasattr(self, "error"): # No custom error handler
-            print(
-                f"------------------------------------------\n"
-                f"An Error occured whilst handling a request\n"
-                f"------------------------------------------\n"
-                f"INFO : {err_message}\n"
-            )
-            return
-
-        bind : Binding = self.definitions["errors"][key]
-        obj = bind.source.resolve()
-
-        if bind.handler: 
-            bind.handler(self, obj, err_message) # dynamic error handling
-
-    
 # ------------------------------------------------------------- #
-# 4. Core : Functional GUI Definitions
+# 7. Core : Functional GUI Defs
 # ------------------------------------------------------------- #
 class FrontEndGUI(FunctionalGUI, definition=True):
-    request_worker_info : ClassVar[tuple] = WorkerType.FrontEnd, "FrontEndRequestWorker"
-    response_worker_info : ClassVar[tuple] = WorkerType.Shared, "ResponseWorker"
-
-    def __init_subclass__(cls, *args, **kwargs):
-        if hasattr(cls, "endpoint"):
-            raise TypeError(f"Invalid Definition for {cls.__name__!r}")
-        
-        super().__init_subclass__(*args, **kwargs) # run shared definition check
+    req_worker : ClassVar[str] = "FrontEndRequestWorker"
+    res_worker : ClassVar[str] = "ResponseWorker"
 
 class BackEndGUI(FunctionalGUI, definition=True):    
     endpoint: ClassVar[str]
-    request_worker_info : ClassVar[tuple] = WorkerType.BackEnd, "BackEndRequestWorker"
-    response_worker_info : ClassVar[tuple] = WorkerType.Shared, "ResponseWorker"
+
+    req_worker : ClassVar[str] = "BackEndRequestWorker"
+    res_worker : ClassVar[str] = "ResponseWorker"
 
     def __init_subclass__(cls, *args, **kwargs):
-        if not hasattr(cls, "endpoint"):
-            raise TypeError(f"{cls.__name__!r} is missing endpoint")
-
+        assert hasattr(cls, "endpoint"), f"{cls.__name__!r} is missing endpoint"
         super().__init_subclass__(*args, **kwargs) # run shared definition check
-
-# ------------------------------------------------------------- #
-@dataclass(slots=True)
-class StateDef(Definition):
-    state: Secret
-
-    def resolve(self) -> Secret: 
-        return self.state
-
-@dataclass(slots=True)
-class GuiDef(Definition):
-    key: str
-
-    def resolve(self) -> FunctionalGUI: 
-        return gui.get(self.key)
-
-@dataclass(slots=True)
-class DataDef(Definition):
-    data: int | float | str
-
-    def resolve(self) -> int | float | str: 
-        return self.data
-# ------------------------------------------------------------- #    

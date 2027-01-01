@@ -1,5 +1,5 @@
 """
-Notidication Service
+Notification Service
 -----------
 
 A dedicated app module to handle base notification related requests & More

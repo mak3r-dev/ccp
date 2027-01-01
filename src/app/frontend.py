@@ -24,10 +24,11 @@ if __name__ == '__main__:
 # ------------------------------------------------------------- #
 import sys
 
-from ._core._frontend.registry import Factories
+from ._core._frontend.registry import workers
 from ._core._frontend.functional import (
-    QApplication, FrontEndGUI, BackEndGUI, Secret, TypeVar, StateDef, GuiDef, DataDef, Signal, QObject,
-    WorkerSignals, Slot, app_signal, Cookies, CommonFunctionality
+    QApplication, FrontEndGUI, BackEndGUI, Secret, TypeVar, Signal, QObject,
+    WorkerSignals, Slot, app_signal, Cookies, BoundGUI, BoundData, BoundState,
+    Entry, Target, Error, Hooks, Callable
 )
 
 from PySide6.QtCore import QThreadPool
@@ -36,8 +37,6 @@ from PySide6.QtWidgets import QMainWindow
 # ------------------------------------------------------------- #
 # 1. Core : FrontEndApp Base
 # ------------------------------------------------------------- #
-ETPARAM = TypeVar("ETPARAM", bound = FrontEndGUI | BackEndGUI | Secret)
-
 class MainWindow(QMainWindow):
     """ Defines the main window for the application"""
     
@@ -66,8 +65,8 @@ class FrontEndApp:
     def handle_request(self, request_gui : FrontEndGUI | BackEndGUI) -> None:  
         sig = WorkerSignals()
         
-        request_worker = Factories.get_new_(request_gui.request_worker_info, request_gui, sig)
-        response_worker = Factories.get_new_(request_gui.response_worker_info, request_gui, sig)
+        request_worker = workers.create(request_gui.req_worker, request_gui, sig)
+        response_worker = workers.create(request_gui.res_worker, request_gui, sig)
         
         self.thread_pool.start(request_worker)
 

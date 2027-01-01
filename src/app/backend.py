@@ -42,7 +42,7 @@ load_dotenv(env_path)
 # ------------------------------------------------------------- #
 import asyncio
 from uvicorn import Server, Config
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from .models import Users
 from ._core._backend.functional import Service, Endpoint, Response
@@ -62,7 +62,7 @@ class BackEndApp:
         await async_engine.dispose()
 
     @app.post("/{service_name}/{action}")
-    async def route(self, service_name : str, action : str, body : dict):   
+    async def route(self, service_name : str, action : str, body : dict, req : Request):   
         response : Response = Response(**body)
         
         endpoint_str : str = f"{service_name}/{action}"
@@ -72,7 +72,7 @@ class BackEndApp:
             return response._asdict()
 
         endpoint : Endpoint = Service.endpoints.get(f"{service_name}/{action}")
-        response : Response = await endpoint.resolve(body)
+        response : Response = await endpoint.resolve(body, req)
         return response._asdict()
 
     def start(self): 

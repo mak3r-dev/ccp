@@ -58,27 +58,12 @@ class Factory(Registry[Callable[..., T]]):
     def create(self, key : str, *args : Any, **kwargs : Any) -> T:
         return self.get(key)(*args, **kwargs)     
 
-class Factories:
-        
-    SharedWorkers : Factory = Factory()
-    FrontEndWorkers : Factory =  Factory()
-    BackEndWorkers : Factory =  Factory()   
-
-    @classmethod
-    def get_new_(cls, worker_info : tuple[str, str],  *args, **kwargs) -> T:
-        worker_type, worker = worker_info
-        assert worker, "No worker defined"
-
-        worker_t : Factory = getattr(cls, worker_type.value)
-        assert hasattr(cls, worker_type.value) and worker.lower() in worker_t._items, f"No {worker!r} registered with {worker_type.value!r}"
-
-        return worker_t.create(worker, *args, **kwargs) # a new instance
-
 # ------------------------------------------------------------- #
 # 2. Core : Registry Definitions
 # ------------------------------------------------------------- #
 
 gui : Registry[object] = Registry()
+workers : Factory[Registry[object]] = Factory()
 
 # ------------------------------------------------------------- #
 # 3. Core : Data Base
@@ -116,7 +101,7 @@ class Data:
         for key, obj in cls.__dict__.items():
             if not isinstance(obj, Secret) : continue
             packed[obj.name] = obj.get()
-
+  
         return packed
 
     @classmethod
@@ -128,7 +113,6 @@ class Data:
             key : str = obj.name
             obj.set(value=values[key])  
   
-
 # ------------------------------------------------------------- #
 # 4. Data Definitions
 # ------------------------------------------------------------- #
